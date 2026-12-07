@@ -30,10 +30,12 @@ execuției unor comenzi la momente de timp prestabilite.
 
 ## Compilare și rulare
 
-​```bash
+```bash
 sudo apt install libsqlite3-dev   # o singură dată
 make
 ./schedulerd &                    # pornește planificatorul
 ./sched add "ls -l" "*/5 * * * *" # adaugă un task
 ./sched list
-​```
+```
+
+Detalii: [docs/server.md](docs/server.md) (serverul) și [docs/client.md](docs/client.md) (clientul `sched` și rapoartele).
