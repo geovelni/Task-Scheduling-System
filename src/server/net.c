@@ -25,7 +25,6 @@ int server_start(int port)
         return -1;
     }
 
-    /* Permite repornirea imediata pe acelasi port */
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
@@ -68,7 +67,6 @@ static void cmd_add(int fd, const char *line)
     char type_text[16];
     Task t = {0};
 
-    /* ADD <tip> <nume> <durata_max> "<programare>" <comanda> */
     int n = sscanf(line, "ADD %15s %63s %d \"%63[^\"]\" %255[^\n]",
                    type_text, t.name, &t.max_duration, t.schedule, t.command);
     if (n != 5 || t.max_duration <= 0) {
@@ -112,7 +110,7 @@ static void cmd_edit(int fd, const char *line)
     int id, max_duration;
     char schedule[64], command[256];
 
-    /* EDIT <id> <durata_max> "<programare>" <comanda> */
+
     int n = sscanf(line, "EDIT %d %d \"%63[^\"]\" %255[^\n]",
                    &id, &max_duration, schedule, command);
     if (n != 4 || max_duration <= 0) {
@@ -233,7 +231,7 @@ static void cmd_help(int fd)
     dprintf(fd, "HELP\n");
 }
 
-/* Alege functia potrivita dupa primul cuvant din mesaj */
+
 static void handle_command(int fd, char *line)
 {
     char cmd[16] = "";
@@ -266,7 +264,7 @@ void server_handle_client(int listen_fd)
         return;
     }
 
-    /* Daca clientul nu trimite nimic in 3 secunde, renuntam la el */
+   
     struct timeval timeout = { 3, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
