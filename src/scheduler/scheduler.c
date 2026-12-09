@@ -32,8 +32,7 @@ static long parse_date(const char *text)
 
     long t = mktime(&tm);
 
-    /* mktime "repara" datele imposibile (ex: 31 februarie -> 3 martie).
-     * Daca s-a schimbat ceva, data initiala era gresita. */
+   
     if (t == -1 || tm.tm_mday != day || tm.tm_mon != month - 1 ||
         tm.tm_hour != hour || tm.tm_min != minute)
         return -1;
@@ -82,9 +81,9 @@ void scheduler_tick(void)
 
         executor_start(t);
 
-        /* Stabilim ce se intampla cu task-ul dupa pornire */
+       
         if (t->type == TASK_ONCE) {
-            t->active = 0;                  /* a rulat o data, gata */
+            t->active = 0;                
         } else {
             t->next_run = cron_next(t->schedule, now);
             if (t->next_run == -1)
