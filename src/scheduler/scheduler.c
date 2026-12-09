@@ -14,7 +14,7 @@ void format_time(long t, char *buf, int size)
     strftime(buf, size, "%Y-%m-%d %H:%M:%S", localtime(&tt));
 }
 
-/* Transforma "2026-11-02 18:00" in secunde. Intoarce -1 daca e gresita. */
+
 static long parse_date(const char *text)
 {
     struct tm tm = {0};
@@ -28,7 +28,7 @@ static long parse_date(const char *text)
     tm.tm_mday  = day;
     tm.tm_hour  = hour;
     tm.tm_min   = minute;
-    tm.tm_isdst = -1;                       /* lasa sistemul sa decida ora de vara */
+    tm.tm_isdst = -1;                     
 
     long t = mktime(&tm);
 
@@ -60,12 +60,12 @@ int scheduler_first_run(TaskType type, const char *schedule, long *next_run)
         return ERR_INVALID_CRON;
     long t = cron_next(schedule, now);
     if (t == -1)
-        return ERR_INVALID_CRON;            /* expresie care nu se potriveste niciodata */
+        return ERR_INVALID_CRON;           
     *next_run = t;
     return 0;
 }
 
-/* Se apeleaza din bucla principala, cam o data pe secunda */
+
 void scheduler_tick(void)
 {
     Task list[MAX_DUE];
