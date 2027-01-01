@@ -1,11 +1,3 @@
-/*
- * sched - clientul in linie de comanda (partea lui Rares).
- *
- * Primeste comenzi simple de la utilizator (add, edit, del, list, history,
- * report ...), le transforma in mesaje din protocolul descris in protocol.h,
- * le trimite serverului (schedulerd) si afiseaza raspunsul sub forma de
- * tabele, rezumate si rapoarte.
- */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,13 +6,11 @@
 #include <unistd.h>
 #include "client.h"
 #include "protocol.h"
-#include "log.h"            /* doar pentru codurile de culoare (ROSU, VERDE, ...) */
+#include "log.h"
 
-#define DEFAULT_DURATION 60 /* durata maxima implicita a unui task, in secunde */
+#define DEFAULT_DURATION 60
 #define MAX_TASKS        MAX_LINES
 
-/* Un task, asa cum vine intr-o linie din LIST:
- * id|tip|nume|programare|urmatoarea_rulare|activ|durata_max|comanda */
 typedef struct {
     int  id;
     char type[8];
@@ -29,11 +19,10 @@ typedef struct {
     char next_run[32];
     int  active;
     int  max_duration;
+    char agent[64];
     char command[256];
 } TaskRow;
 
-/* O rulare, asa cum vine intr-o linie din HISTORY:
- * id_rulare|start|durata|cod_iesire|rezultat */
 typedef struct {
     int  id;
     char start[32];
@@ -42,15 +31,11 @@ typedef struct {
     char result[16];
 } RunRow;
 
-/* Statistici pentru o lista de rulari (folosite la history si report) */
 typedef struct {
     int total, success, failed, timeout;
     int sum_duration, max_duration;
 } Stats;
 
-/* ======================= Culori ======================= */
-
-/* Culorile se folosesc doar cand scriem in terminal (nu intr-un fisier) */
 static int use_colors = 0;
 
 static const char *color(const char *code)
@@ -65,16 +50,15 @@ static const char *result_color(const char *result)
     return color(ROSU);
 }
 
-/* ======================= Ajutor ======================= */
-
 static void usage(FILE *out)
 {
     fprintf(out,
         "Utilizare: sched [-H host] [-p port] <comanda> [argumente]\n"
         "\n"
         "Comenzi:\n"
-        "  add [-n nume] [-t sec] \"<comanda>\" \"<programare>\"    adauga un task\n"
-        "  edit <id> [-c \"<comanda>\"] [-s \"<programare>\"] [-t sec]\n"
+        "  add [-n nume] [-t sec] [-a agent] \"<comanda>\" \"<programare>\"\n"
+        "                                    adauga un task\n"
+        "  edit <id> [-c \"<comanda>\"] [-s \"<programare>\"] [-t sec] [-a agent]\n"
         "                                    modifica doar ce ii dai\n"
         "  del <id>                          sterge un task\n"
         "  list                              toate task-urile, sub forma de tabel\n"
@@ -92,21 +76,20 @@ static void usage(FILE *out)
         "Optiuni:\n"
         "  -n nume   numele task-ului (implicit: numele programului din comanda)\n"
         "  -t sec    durata maxima; peste ea task-ul e oprit (implicit %d s)\n"
+        "  -a agent  unde ruleaza: local (implicit) sau adresa[:port] a unui agent\n"
         "  -H host   adresa serverului (implicit localhost sau $SCHED_HOST)\n"
         "  -p port   portul serverului (implicit %d sau $SCHED_PORT)\n"
         "\n"
         "Exemple:\n"
         "  ./sched add \"ls -l\" \"*/5 * * * *\"\n"
         "  ./sched add -n backup -t 120 \"./backup.sh\" \"2026-12-01 18:00\"\n"
+        "  ./sched add -a 192.168.1.20 \"hostname\" \"* * * * *\"\n"
         "  ./sched edit 3 -s \"0 * * * *\"\n"
         "  ./sched history 3\n"
         "  ./sched report --csv > raport.csv\n",
         DEFAULT_DURATION, SERVER_PORT);
 }
 
-/* ======================= Verificari ale argumentelor ======================= */
-
-/* Transforma un text intr-un numar intreg > 0. Intoarce -1 daca nu e valid. */
 static int parse_positive(const char *s)
 {
     char *end;
@@ -124,7 +107,6 @@ static int parse_duration(const char *s)
     return v;
 }
 
-/* Pentru optiunile de forma "-x valoare": intoarce valoarea si trece peste ea */
 static const char *option_value(int argc, char **argv, int *i)
 {
     if (*i + 1 >= argc) {
@@ -135,20 +117,18 @@ static const char *option_value(int argc, char **argv, int *i)
     return argv[*i];
 }
 
-/* Numele nu poate avea spatii (serverul il citeste cu %63s) */
 static int check_name(const char *name)
 {
     int ok = name[0] != '\0' && strlen(name) <= 63;
     for (int i = 0; name[i] != '\0'; i++)
         if (!isalnum((unsigned char)name[i]) && strchr("_-.", name[i]) == NULL)
-            ok = 0;                                   /* caracter interzis */
+            ok = 0;
 
     if (!ok)
         fprintf(stderr, "sched: numele trebuie sa aiba 1-63 caractere: litere, cifre, _ - .\n");
     return ok;
 }
 
-/* Programarea e trimisa intre ghilimele, deci nu are voie sa contina ghilimele */
 static int check_schedule(const char *s)
 {
     if (s[0] == '\0' || strlen(s) > 63 || strchr(s, '"') != NULL) {
@@ -158,7 +138,6 @@ static int check_schedule(const char *s)
     return 1;
 }
 
-/* Comanda e restul liniei, deci nu are voie sa contina Enter */
 static int check_command(const char *c)
 {
     if (c[0] == '\0' || strlen(c) > 255 || strpbrk(c, "\r\n") != NULL) {
@@ -168,7 +147,6 @@ static int check_command(const char *c)
     return 1;
 }
 
-/* "2026-12-01 10:00" -> task ONCE; orice altceva e tratat ca expresie cron */
 static int looks_like_date(const char *s)
 {
     int year, month, day, hour, minute;
@@ -176,7 +154,6 @@ static int looks_like_date(const char *s)
     return sscanf(s, "%d-%d-%d %d:%d%c", &year, &month, &day, &hour, &minute, &extra) == 5;
 }
 
-/* Numele implicit: programul din comanda, fara cale ("./scripts/ok.sh -v" -> "ok.sh") */
 static void name_from_command(const char *command, char *name, int size)
 {
     char first[256];
@@ -196,10 +173,6 @@ static void name_from_command(const char *command, char *name, int size)
         snprintf(name, size, "task");
 }
 
-/* ======================= Comunicarea cu serverul ======================= */
-
-/* Trimite o comanda. Daca serverul raspunde cu ERR, afiseaza eroarea.
- * Intoarce 0 doar daca raspunsul este OK. */
 static int request(const char *command, Response *r)
 {
     if (client_send(command, r) != 0)
@@ -215,9 +188,9 @@ static int request(const char *command, Response *r)
 
 static int parse_task(const char *line, TaskRow *t)
 {
-    return sscanf(line, "%d|%7[^|]|%63[^|]|%63[^|]|%31[^|]|%d|%d|%255[^\n]",
+    return sscanf(line, "%d|%7[^|]|%63[^|]|%63[^|]|%31[^|]|%d|%d|%63[^|]|%255[^\n]",
                   &t->id, t->type, t->name, t->schedule, t->next_run,
-                  &t->active, &t->max_duration, t->command) == 8;
+                  &t->active, &t->max_duration, t->agent, t->command) == 9;
 }
 
 static int parse_run(const char *line, RunRow *r)
@@ -226,7 +199,6 @@ static int parse_run(const char *line, RunRow *r)
                   &r->id, r->start, &r->duration, &r->exit_code, r->result) == 5;
 }
 
-/* Cere toate task-urile (LIST). Intoarce cate sunt sau -1. */
 static int get_tasks(TaskRow *list, int max)
 {
     static Response r;
@@ -240,7 +212,6 @@ static int get_tasks(TaskRow *list, int max)
     return n;
 }
 
-/* Cauta un task dupa id. Intoarce 0 = gasit, 1 = nu exista, -1 = eroare. */
 static int find_task(int id, TaskRow *t)
 {
     static TaskRow list[MAX_TASKS];
@@ -257,8 +228,6 @@ static int find_task(int id, TaskRow *t)
     return 1;
 }
 
-/* Cere istoricul unui task (HISTORY). Cele mai noi rulari vin primele.
- * Intoarce cate rulari sunt sau -1. */
 static int get_runs(int task_id, RunRow *list, int max)
 {
     static Response r;
@@ -273,8 +242,6 @@ static int get_runs(int task_id, RunRow *list, int max)
             n++;
     return n;
 }
-
-/* ======================= Statistici ======================= */
 
 static Stats compute_stats(const RunRow *runs, int n)
 {
@@ -295,7 +262,6 @@ static Stats compute_stats(const RunRow *runs, int n)
     return s;
 }
 
-/* "75%" sau "-" daca task-ul nu a rulat niciodata */
 static void format_rate(const Stats *s, char *buf, int size)
 {
     if (s->total == 0)
@@ -304,7 +270,6 @@ static void format_rate(const Stats *s, char *buf, int size)
         snprintf(buf, size, "%d%%", 100 * s->success / s->total);
 }
 
-/* "2.5 s" sau "-" */
 static void format_avg(const Stats *s, char *buf, int size)
 {
     if (s->total == 0)
@@ -313,14 +278,23 @@ static void format_avg(const Stats *s, char *buf, int size)
         snprintf(buf, size, "%.1f s", (double)s->sum_duration / s->total);
 }
 
-/* ======================= Comenzile ======================= */
+static int set_agent(int id, const char *agent)
+{
+    char line[128];
+    snprintf(line, sizeof(line), "AGENT %d %s", id, agent);
 
-/* sched add [-n nume] [-t sec] "<comanda>" "<programare>" */
+    static Response r;
+    if (request(line, &r) != 0)
+        return -1;
+    printf("Task %d va rula pe: %s\n", id, agent);
+    return 0;
+}
+
 static int cmd_add(int argc, char **argv)
 {
     char name[64] = "";
     int duration = DEFAULT_DURATION;
-    const char *command = NULL, *schedule = NULL;
+    const char *command = NULL, *schedule = NULL, *agent = NULL;
 
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0) {
@@ -331,6 +305,9 @@ static int cmd_add(int argc, char **argv)
         } else if (strcmp(argv[i], "-t") == 0) {
             const char *v = option_value(argc, argv, &i);
             if (v == NULL || (duration = parse_duration(v)) < 0)
+                return 1;
+        } else if (strcmp(argv[i], "-a") == 0) {
+            if ((agent = option_value(argc, argv, &i)) == NULL)
                 return 1;
         } else if (command == NULL) {
             command = argv[i];
@@ -344,7 +321,7 @@ static int cmd_add(int argc, char **argv)
     }
 
     if (command == NULL || schedule == NULL) {
-        fprintf(stderr, "Utilizare: sched add [-n nume] [-t sec] \"<comanda>\" \"<programare>\"\n");
+        fprintf(stderr, "Utilizare: sched add [-n nume] [-t sec] [-a agent] \"<comanda>\" \"<programare>\"\n");
         return 1;
     }
     if (!check_command(command) || !check_schedule(schedule))
@@ -354,7 +331,6 @@ static int cmd_add(int argc, char **argv)
 
     const char *type = looks_like_date(schedule) ? "ONCE" : "REPEAT";
 
-    /* ADD <ONCE|REPEAT> <nume> <durata_max_sec> "<programare>" <comanda> */
     char line[1024];
     snprintf(line, sizeof(line), "ADD %s %s %d \"%s\" %s", type, name, duration, schedule, command);
 
@@ -366,13 +342,15 @@ static int cmd_add(int argc, char **argv)
     printf("%sTask adaugat%s: id %d, nume \"%s\", tip %s, durata maxima %d s\n",
            color(VERDE BOLD), color(RESET), id, name, type, duration);
 
+    if (agent != NULL && set_agent(id, agent) != 0)
+        return 1;
+
     TaskRow t;
     if (find_task(id, &t) == 0)
         printf("Prima rulare: %s\n", t.next_run);
     return 0;
 }
 
-/* sched edit <id> [-c "<comanda>"] [-s "<programare>"] [-t sec] */
 static int cmd_edit(int argc, char **argv)
 {
     int id = (argc >= 1) ? parse_positive(argv[0]) : -1;
@@ -381,7 +359,7 @@ static int cmd_edit(int argc, char **argv)
         return 1;
     }
 
-    const char *new_command = NULL, *new_schedule = NULL;
+    const char *new_command = NULL, *new_schedule = NULL, *new_agent = NULL;
     int new_duration = 0;
 
     for (int i = 1; i < argc; i++) {
@@ -395,19 +373,23 @@ static int cmd_edit(int argc, char **argv)
             const char *v = option_value(argc, argv, &i);
             if (v == NULL || (new_duration = parse_duration(v)) < 0)
                 return 1;
+        } else if (strcmp(argv[i], "-a") == 0) {
+            if ((new_agent = option_value(argc, argv, &i)) == NULL)
+                return 1;
         } else {
-            fprintf(stderr, "sched: argument necunoscut \"%s\" (foloseste -c, -s sau -t)\n", argv[i]);
+            fprintf(stderr, "sched: argument necunoscut \"%s\" (foloseste -c, -s, -t sau -a)\n", argv[i]);
             return 1;
         }
     }
 
-    if (new_command == NULL && new_schedule == NULL && new_duration == 0) {
-        fprintf(stderr, "sched: spune ce modifici: -c comanda, -s programare, -t durata\n");
+    if (new_command == NULL && new_schedule == NULL && new_duration == 0 && new_agent == NULL) {
+        fprintf(stderr, "sched: spune ce modifici: -c comanda, -s programare, -t durata, -a agent\n");
         return 1;
     }
 
-    /* Protocolul cere toate campurile la EDIT, asa ca le luam pe cele
-     * vechi de la server si le inlocuim doar pe cele date de utilizator. */
+    if (new_command == NULL && new_schedule == NULL && new_duration == 0)
+        return set_agent(id, new_agent) == 0 ? 0 : 1;
+
     TaskRow t;
     int found = find_task(id, &t);
     if (found == 1)
@@ -422,7 +404,6 @@ static int cmd_edit(int argc, char **argv)
     if (!check_command(command) || !check_schedule(schedule))
         return 1;
 
-    /* EDIT <id> <durata_max_sec> "<programare>" <comanda> */
     char line[1024];
     snprintf(line, sizeof(line), "EDIT %d %d \"%s\" %s", id, duration, schedule, command);
 
@@ -439,12 +420,13 @@ static int cmd_edit(int argc, char **argv)
     }
 
     printf("%sTask %d modificat%s\n", color(VERDE BOLD), id, color(RESET));
+    if (new_agent != NULL && set_agent(id, new_agent) != 0)
+        return 1;
     if (find_task(id, &t) == 0)
         printf("Urmatoarea rulare: %s\n", t.next_run);
     return 0;
 }
 
-/* Pentru comenzile care primesc doar un id (del, history) */
 static int single_id(int argc, char **argv, const char *usage_text)
 {
     int id = (argc == 1) ? parse_positive(argv[0]) : -1;
@@ -453,7 +435,6 @@ static int single_id(int argc, char **argv, const char *usage_text)
     return id;
 }
 
-/* sched del <id> */
 static int cmd_del(int argc, char **argv)
 {
     int id = single_id(argc, argv, "sched del <id>");
@@ -471,7 +452,6 @@ static int cmd_del(int argc, char **argv)
     return 0;
 }
 
-/* sched list */
 static int cmd_list(void)
 {
     static TaskRow list[MAX_TASKS];
@@ -484,25 +464,24 @@ static int cmd_list(void)
         return 0;
     }
 
-    printf("%s%-4s %-6s %-14s %-16s %-19s %-5s %6s  %s%s\n", color(BOLD),
-           "ID", "TIP", "NUME", "PROGRAMARE", "URMATOAREA RULARE", "ACTIV", "MAX", "COMANDA",
-           color(RESET));
+    printf("%s%-4s %-6s %-14s %-16s %-19s %-5s %6s  %-20s %s%s\n", color(BOLD),
+           "ID", "TIP", "NUME", "PROGRAMARE", "URMATOAREA RULARE", "ACTIV", "MAX", "AGENT",
+           "COMANDA", color(RESET));
 
     int active = 0;
     for (int i = 0; i < n; i++) {
         TaskRow *t = &list[i];
         active += t->active;
-        printf("%-4d %-6s %-14.14s %-16.16s %-19s %s%-5s%s %5ds  %s\n",
+        printf("%-4d %-6s %-14.14s %-16.16s %-19s %s%-5s%s %5ds  %-20.20s %s\n",
                t->id, t->type, t->name, t->schedule, t->next_run,
                t->active ? color(VERDE) : color(GRI), t->active ? "da" : "nu", color(RESET),
-               t->max_duration, t->command);
+               t->max_duration, t->agent, t->command);
     }
 
     printf("\nTotal: %d task-uri, %d active\n", n, active);
     return 0;
 }
 
-/* sched history <id> */
 static int cmd_history(int argc, char **argv)
 {
     int id = single_id(argc, argv, "sched history <id>");
@@ -543,7 +522,6 @@ static int cmd_history(int argc, char **argv)
     return 0;
 }
 
-/* Scrie un text in CSV, intre ghilimele (ghilimelele din text se dubleaza) */
 static void csv_text(const char *s)
 {
     putchar('"');
@@ -555,8 +533,6 @@ static void csv_text(const char *s)
     putchar('"');
 }
 
-/* sched report [--csv]
- * Pentru fiecare task cere istoricul (HISTORY) si calculeaza statistici. */
 static int cmd_report(int argc, char **argv)
 {
     int csv = 0;
@@ -603,7 +579,6 @@ static int cmd_report(int argc, char **argv)
         Stats s = compute_stats(runs, k);
         stats[i] = s;
 
-        /* Rularile vin de la cea mai noua la cea mai veche */
         const char *last_start  = (k > 0) ? runs[0].start  : "-";
         const char *last_result = (k > 0) ? runs[0].result : "-";
 
@@ -641,7 +616,6 @@ static int cmd_report(int argc, char **argv)
            " - rata de succes %s\n",
            n, active, total.total, total.success, total.failed, total.timeout, rate);
 
-    /* Task-urile care au avut probleme, ca sa se vada imediat */
     int problems = 0;
     for (int i = 0; i < n; i++) {
         if (stats[i].failed + stats[i].timeout == 0)
@@ -658,7 +632,6 @@ static int cmd_report(int argc, char **argv)
     return 0;
 }
 
-/* sched ping */
 static int cmd_ping(void)
 {
     static Response r;
@@ -669,7 +642,6 @@ static int cmd_ping(void)
     return 0;
 }
 
-/* sched raw "<mesaj>" - trimite exact mesajul si afiseaza raspunsul brut */
 static int cmd_raw(int argc, char **argv)
 {
     if (argc != 1) {
@@ -691,17 +663,13 @@ static int cmd_raw(int argc, char **argv)
     return r.ok ? 0 : 1;
 }
 
-/* ======================= main ======================= */
-
 int main(int argc, char *argv[])
 {
     use_colors = isatty(STDOUT_FILENO) && getenv("NO_COLOR") == NULL;
 
-    /* Serverul: implicit localhost:9000, se poate schimba din variabile de mediu */
     const char *host = getenv("SCHED_HOST");
     int port = (getenv("SCHED_PORT") != NULL) ? atoi(getenv("SCHED_PORT")) : SERVER_PORT;
 
-    /* Optiunile generale, puse inaintea comenzii: -H host, -p port */
     int i = 1;
     while (i < argc && argv[i][0] == '-') {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -732,7 +700,7 @@ int main(int argc, char *argv[])
     client_set_server(host, port);
 
     const char *cmd = argv[i];
-    int    sub_argc = argc - i - 1;     /* argumentele de dupa numele comenzii */
+    int    sub_argc = argc - i - 1;
     char **sub_argv = argv + i + 1;
 
     if      (strcmp(cmd, "add") == 0)     return cmd_add(sub_argc, sub_argv);

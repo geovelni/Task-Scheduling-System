@@ -1,4 +1,4 @@
-# Clientul (`sched`) — partea lui Rareș
+# Clientul (`sched`)
 
 `sched` este interfața în linie de comandă a sistemului. Utilizatorul scrie comenzi
 simple, iar clientul le transformă în mesajele din `include/protocol.h`, le trimite
@@ -25,8 +25,8 @@ make sched      # doar clientul
 
 | Comandă | Ce trimite la server | Ce face |
 |---|---|---|
-| `sched add [-n nume] [-t sec] "<comandă>" "<programare>"` | `ADD` | Adaugă un task |
-| `sched edit <id> [-c "<comandă>"] [-s "<programare>"] [-t sec]` | `LIST` + `EDIT` | Modifică doar câmpurile date |
+| `sched add [-n nume] [-t sec] [-a agent] "<comandă>" "<programare>"` | `ADD` (+ `AGENT`) | Adaugă un task |
+| `sched edit <id> [-c "<comandă>"] [-s "<programare>"] [-t sec] [-a agent]` | `LIST` + `EDIT` / `AGENT` | Modifică doar câmpurile date |
 | `sched del <id>` | `DEL` | Șterge un task |
 | `sched list` | `LIST` | Tabel cu toate task-urile |
 | `sched history <id>` | `HISTORY` + `LIST` | Rulările unui task + rezumat |
@@ -46,6 +46,9 @@ durata maximă = 60 de secunde.
 **`edit` modifică doar ce îi dai.** Protocolul cere toate câmpurile la `EDIT`, așa că
 clientul ia întâi valorile vechi cu `LIST` și le înlocuiește doar pe cele noi.
 
+**Agent:** `-a local` (implicit) rulează pe server; `-a 192.168.1.20` sau `-a 192.168.1.20:9101`
+rulează pe agentul de la acea adresă (portul implicit 9100). Vezi [agent.md](agent.md).
+
 **Alt server:** `sched -H 192.168.1.20 -p 9001 list` sau variabilele de mediu
 `SCHED_HOST` / `SCHED_PORT`.
 
@@ -61,6 +64,8 @@ clientul ia întâi valorile vechi cu `LIST` și le înlocuiește doar pe cele n
 ./sched list
 ./sched edit 2 -s "*/2 * * * *"                         # doar programarea
 ./sched edit 2 -t 10 -c "./scripts/ok.sh"               # durata și comanda
+./sched add -n remote -a 192.168.1.20 "hostname" "* * * * *"   # pe agent
+./sched edit 2 -a local                                 # înapoi pe server
 ./sched history 3
 ./sched report
 ./sched report --csv > raport.csv                       # se deschide în Excel

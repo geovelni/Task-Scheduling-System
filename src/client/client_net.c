@@ -1,7 +1,3 @@
-/*
- * Comunicarea clientului cu serverul (partea lui Rares).
- * Pentru fiecare comanda: socket -> connect -> write -> citire linii -> close.
- */
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -30,16 +26,14 @@ const char *client_server(void)
     return text;
 }
 
-/* Deschide conexiunea TCP catre server. Intoarce descriptorul sau -1. */
 static int connect_to_server(void)
 {
     char port_text[16];
     snprintf(port_text, sizeof(port_text), "%d", server_port);
 
-    /* getaddrinfo transforma "localhost" sau "192.168.1.10" intr-o adresa */
     struct addrinfo hints = {0}, *addr;
-    hints.ai_family   = AF_INET;          /* serverul asculta pe IPv4 */
-    hints.ai_socktype = SOCK_STREAM;      /* TCP */
+    hints.ai_family   = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
 
     int err = getaddrinfo(server_host, port_text, &hints, &addr);
     if (err != 0) {
@@ -49,7 +43,7 @@ static int connect_to_server(void)
 
     int fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
     if (fd < 0 || connect(fd, addr->ai_addr, addr->ai_addrlen) < 0) {
-        int saved = errno;                /* close/freeaddrinfo pot schimba errno */
+        int saved = errno;
         if (fd >= 0)
             close(fd);
         freeaddrinfo(addr);
@@ -71,12 +65,9 @@ int client_send(const char *command, Response *r)
     if (fd < 0)
         return -1;
 
-    /* Nu asteptam la nesfarsit dupa un server blocat */
     struct timeval timeout = { 5, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
-    /* Serverul citeste comanda dintr-un singur read(), asa ca o trimitem
-     * dintr-o bucata, cu '\n' la final. */
     char line[1024];
     int len = snprintf(line, sizeof(line), "%s\n", command);
     if (len >= (int)sizeof(line)) {
@@ -90,7 +81,6 @@ int client_send(const char *command, Response *r)
         return -1;
     }
 
-    /* fdopen ne lasa sa citim raspunsul linie cu linie, cu fgets */
     FILE *in = fdopen(fd, "r");
     if (in == NULL) {
         perror("sched: fdopen");
@@ -106,7 +96,6 @@ int client_send(const char *command, Response *r)
     }
     buf[strcspn(buf, "\r\n")] = '\0';
 
-    /* Prima linie: "OK ..." sau "ERR <cod> <NUME>" */
     if (strncmp(buf, "OK", 2) == 0) {
         r->ok = 1;
         snprintf(r->head, sizeof(r->head), "%s", buf[2] == ' ' ? buf + 3 : buf + 2);
@@ -118,14 +107,13 @@ int client_send(const char *command, Response *r)
         return -1;
     }
 
-    /* Restul liniilor (la LIST, HISTORY, HELP), pana se inchide conexiunea */
     while (r->count < MAX_LINES && fgets(buf, sizeof(buf), in) != NULL) {
         buf[strcspn(buf, "\r\n")] = '\0';
         snprintf(r->lines[r->count], LINE_LEN, "%s", buf);
         r->count++;
     }
 
-    fclose(in);                           /* inchide si socketul */
+    fclose(in);
     return 0;
 }
 
@@ -139,6 +127,7 @@ const char *client_error_text(int code)
     case ERR_UNKNOWN_TYPE:    return "tipul task-ului trebuie sa fie ONCE sau REPEAT";
     case ERR_INVALID_DATE:    return "data trebuie sa fie de forma \"YYYY-MM-DD HH:MM\"";
     case ERR_DATE_IN_PAST:    return "data aleasa este in trecut";
+    case ERR_INVALID_AGENT:   return "agentul trebuie sa fie \"local\" sau \"adresa[:port]\"";
     case ERR_INVALID_CRON:    return "expresie cron invalida (5 campuri: minut ora zi luna zi_saptamana)";
     default:                  return "eroare necunoscuta";
     }

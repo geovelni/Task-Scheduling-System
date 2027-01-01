@@ -14,7 +14,6 @@ void format_time(long t, char *buf, int size)
     strftime(buf, size, "%Y-%m-%d %H:%M:%S", localtime(&tt));
 }
 
-
 static long parse_date(const char *text)
 {
     struct tm tm = {0};
@@ -28,10 +27,9 @@ static long parse_date(const char *text)
     tm.tm_mday  = day;
     tm.tm_hour  = hour;
     tm.tm_min   = minute;
-    tm.tm_isdst = -1;                       
+    tm.tm_isdst = -1;
 
     long t = mktime(&tm);
-
 
     if (t == -1 || tm.tm_mday != day || tm.tm_mon != month - 1 ||
         tm.tm_hour != hour || tm.tm_min != minute)
@@ -54,12 +52,11 @@ int scheduler_first_run(TaskType type, const char *schedule, long *next_run)
         return 0;
     }
 
-    
     if (!cron_is_valid(schedule))
         return ERR_INVALID_CRON;
     long t = cron_next(schedule, now);
     if (t == -1)
-        return ERR_INVALID_CRON;            
+        return ERR_INVALID_CRON;
     *next_run = t;
     return 0;
 }
@@ -81,7 +78,7 @@ void scheduler_tick(void)
         executor_start(t);
 
         if (t->type == TASK_ONCE) {
-            t->active = 0;                  
+            t->active = 0;
         } else {
             t->next_run = cron_next(t->schedule, now);
             if (t->next_run == -1)

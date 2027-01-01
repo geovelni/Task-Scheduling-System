@@ -1,7 +1,3 @@
-/*
- * VERSIUNE MINIMA de pornire (partea colegului).
- * Functioneaza deja; colegul o poate extinde (ex: filtrare istoric, statistici).
- */
 #include <stdio.h>
 #include <sqlite3.h>
 #include "db.h"
@@ -9,7 +5,7 @@
 
 static sqlite3 *db = NULL;
 
-#define TASK_COLUMNS "id, name, type, schedule, command, next_run, active, max_duration"
+#define TASK_COLUMNS "id, name, type, schedule, command, next_run, active, max_duration, agent"
 
 int db_open(const char *path)
 {
@@ -27,7 +23,8 @@ int db_open(const char *path)
         "  command      TEXT NOT NULL,"
         "  next_run     INTEGER,"
         "  active       INTEGER DEFAULT 1,"
-        "  max_duration INTEGER DEFAULT 60);"
+        "  max_duration INTEGER DEFAULT 60,"
+        "  agent        TEXT DEFAULT 'local');"
         "CREATE TABLE IF NOT EXISTS runs ("
         "  id        INTEGER PRIMARY KEY AUTOINCREMENT,"
         "  task_id   INTEGER NOT NULL,"
@@ -42,6 +39,8 @@ int db_open(const char *path)
         sqlite3_free(err);
         return -1;
     }
+
+    sqlite3_exec(db, "ALTER TABLE tasks ADD COLUMN agent TEXT DEFAULT 'local'", NULL, NULL, NULL);
     return 0;
 }
 
@@ -50,7 +49,6 @@ void db_close(void)
     sqlite3_close(db);
 }
 
-/* Pregateste o comanda SQL. Intoarce NULL la eroare. */
 static sqlite3_stmt *prepare(const char *sql)
 {
     sqlite3_stmt *st = NULL;
@@ -61,7 +59,6 @@ static sqlite3_stmt *prepare(const char *sql)
     return st;
 }
 
-/* Ruleaza o comanda care nu intoarce randuri (INSERT/UPDATE/DELETE) */
 static int run_and_finish(sqlite3_stmt *st)
 {
     int ok = sqlite3_step(st) == SQLITE_DONE;
@@ -71,7 +68,6 @@ static int run_and_finish(sqlite3_stmt *st)
     return ok ? 0 : -1;
 }
 
-/* Citeste randurile rezultate intr-o lista de task-uri */
 static int read_tasks(sqlite3_stmt *st, Task *list, int max)
 {
     int n = 0;
@@ -85,6 +81,8 @@ static int read_tasks(sqlite3_stmt *st, Task *list, int max)
         t->next_run     = sqlite3_column_int64(st, 5);
         t->active       = sqlite3_column_int(st, 6);
         t->max_duration = sqlite3_column_int(st, 7);
+        snprintf(t->agent, sizeof(t->agent), "%s",
+                 sqlite3_column_text(st, 8) ? (const char *)sqlite3_column_text(st, 8) : "local");
         n++;
     }
     sqlite3_finalize(st);
@@ -94,8 +92,8 @@ static int read_tasks(sqlite3_stmt *st, Task *list, int max)
 int db_add_task(Task *t)
 {
     sqlite3_stmt *st = prepare(
-        "INSERT INTO tasks (name, type, schedule, command, next_run, active, max_duration)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?)");
+        "INSERT INTO tasks (name, type, schedule, command, next_run, active, max_duration, agent)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     if (st == NULL)
         return -1;
 
@@ -106,6 +104,7 @@ int db_add_task(Task *t)
     sqlite3_bind_int64(st, 5, t->next_run);
     sqlite3_bind_int(st, 6, t->active);
     sqlite3_bind_int(st, 7, t->max_duration);
+    sqlite3_bind_text(st, 8, t->agent, -1, SQLITE_STATIC);
 
     if (run_and_finish(st) != 0)
         return -1;
@@ -117,7 +116,7 @@ int db_update_task(Task *t)
 {
     sqlite3_stmt *st = prepare(
         "UPDATE tasks SET schedule = ?, command = ?, next_run = ?, active = ?,"
-        " max_duration = ? WHERE id = ?");
+        " max_duration = ?, agent = ? WHERE id = ?");
     if (st == NULL)
         return -1;
 
@@ -126,7 +125,8 @@ int db_update_task(Task *t)
     sqlite3_bind_int64(st, 3, t->next_run);
     sqlite3_bind_int(st, 4, t->active);
     sqlite3_bind_int(st, 5, t->max_duration);
-    sqlite3_bind_int(st, 6, t->id);
+    sqlite3_bind_text(st, 6, t->agent, -1, SQLITE_STATIC);
+    sqlite3_bind_int(st, 7, t->id);
     return run_and_finish(st);
 }
 
@@ -138,7 +138,7 @@ int db_delete_task(int id)
     sqlite3_bind_int(st, 1, id);
     if (run_and_finish(st) != 0)
         return -1;
-    return sqlite3_changes(db) == 0 ? 1 : 0;     /* 0 randuri sterse = nu exista */
+    return sqlite3_changes(db) == 0 ? 1 : 0;
 }
 
 int db_get_task(int id, Task *t)
@@ -204,4 +204,22 @@ int db_get_runs(int task_id, Run *list, int max)
     }
     sqlite3_finalize(st);
     return n;
+}
+
+int db_average_duration(int task_id, double *average)
+{
+    sqlite3_stmt *st = prepare(
+        "SELECT COUNT(*), AVG(duration) FROM (SELECT duration FROM runs"
+        " WHERE task_id = ? AND result = 'SUCCESS' ORDER BY id DESC LIMIT 10)");
+    if (st == NULL)
+        return -1;
+    sqlite3_bind_int(st, 1, task_id);
+
+    int count = 0;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        count    = sqlite3_column_int(st, 0);
+        *average = sqlite3_column_double(st, 1);
+    }
+    sqlite3_finalize(st);
+    return count;
 }
