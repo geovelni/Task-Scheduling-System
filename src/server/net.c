@@ -15,23 +15,20 @@
 #define MAX_TASKS 100
 #define MAX_RUNS  20
 
-
-
 int server_start(int port)
 {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);          /* socket TCP */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         log_msg(LOG_ERROR, "socket: %s", strerror(errno));
         return -1;
     }
-
 
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
     struct sockaddr_in addr = {0};
     addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;            
+    addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port        = htons(port);
 
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
@@ -49,26 +46,21 @@ int server_start(int port)
     return fd;
 }
 
-/* ---------- Raspunsuri ---------- */
-
 static void send_error(int fd, int code)
 {
     const char *names[] = {
         "", "COMANDA_NECUNOSCUTA", "ARGUMENTE_INVALIDE", "TASK_INEXISTENT",
         "EROARE_INTERNA", "TIP_NECUNOSCUT", "DATA_INVALIDA", "DATA_IN_TRECUT",
-        "EXPRESIE_CRON_INVALIDA"
+        "EXPRESIE_CRON_INVALIDA", "AGENT_INVALID"
     };
     dprintf(fd, "ERR %d %s\n", code, names[code]);
 }
-
-/* ---------- Comenzile ---------- */
 
 static void cmd_add(int fd, const char *line)
 {
     char type_text[16];
     Task t = {0};
 
-    /* ADD <tip> <nume> <durata_max> "<programare>" <comanda> */
     int n = sscanf(line, "ADD %15s %63s %d \"%63[^\"]\" %255[^\n]",
                    type_text, t.name, &t.max_duration, t.schedule, t.command);
     if (n != 5 || t.max_duration <= 0) {
@@ -95,6 +87,7 @@ static void cmd_add(int fd, const char *line)
     }
 
     t.active = 1;
+    strcpy(t.agent, "local");
     if (db_add_task(&t) != 0) {
         send_error(fd, ERR_INTERNAL);
         return;
@@ -111,7 +104,6 @@ static void cmd_edit(int fd, const char *line)
 {
     int id, max_duration;
     char schedule[64], command[256];
-
 
     int n = sscanf(line, "EDIT %d %d \"%63[^\"]\" %255[^\n]",
                    &id, &max_duration, schedule, command);
@@ -136,7 +128,7 @@ static void cmd_edit(int fd, const char *line)
     strcpy(t.schedule, schedule);
     strcpy(t.command, command);
     t.max_duration = max_duration;
-    t.active = 1;                          /* poate fi reactivat si un ONCE terminat */
+    t.active = 1;
 
     if (db_update_task(&t) != 0) {
         send_error(fd, ERR_INTERNAL);
@@ -146,12 +138,64 @@ static void cmd_edit(int fd, const char *line)
     dprintf(fd, "OK\n");
 }
 
+static int parse_agent(const char *text, char *agent, int size)
+{
+    char host[64];
+    int port = AGENT_PORT;
+    char extra;
+
+    if (strcmp(text, "local") == 0) {
+        snprintf(agent, size, "local");
+        return 1;
+    }
+
+    if (strchr(text, ':') == NULL) {
+        snprintf(agent, size, "%s:%d", text, AGENT_PORT);
+        return 1;
+    }
+
+    if (sscanf(text, "%63[^:]:%d%c", host, &port, &extra) != 2 || port <= 0 || port > 65535)
+        return 0;
+
+    snprintf(agent, size, "%s:%d", host, port);
+    return 1;
+}
+
+static void cmd_agent(int fd, const char *line)
+{
+    int id;
+    char text[64], extra;
+
+    if (sscanf(line, "AGENT %d %63s %c", &id, text, &extra) != 2) {
+        send_error(fd, ERR_INVALID_ARGS);
+        return;
+    }
+
+    Task t;
+    if (db_get_task(id, &t) != 0) {
+        send_error(fd, ERR_TASK_NOT_FOUND);
+        return;
+    }
+
+    if (!parse_agent(text, t.agent, sizeof(t.agent))) {
+        log_msg(LOG_WARN, "Agent invalid: \"%s\"", text);
+        send_error(fd, ERR_INVALID_AGENT);
+        return;
+    }
+
+    if (db_update_task(&t) != 0) {
+        send_error(fd, ERR_INTERNAL);
+        return;
+    }
+    log_msg(LOG_INFO, "Task %d (%s) va rula pe: %s", t.id, t.name, t.agent);
+    dprintf(fd, "OK\n");
+}
+
 static void cmd_del(int fd, const char *line)
 {
     int id;
     char extra;
 
-   
     if (sscanf(line, "DEL %d %c", &id, &extra) != 1) {
         send_error(fd, ERR_INVALID_ARGS);
         return;
@@ -184,9 +228,9 @@ static void cmd_list(int fd)
         if (t->active)
             format_time(t->next_run, when, sizeof(when));
 
-        dprintf(fd, "%d|%s|%s|%s|%s|%d|%d|%s\n",
+        dprintf(fd, "%d|%s|%s|%s|%s|%d|%d|%s|%s\n",
                 t->id, t->type == TASK_ONCE ? "ONCE" : "REPEAT", t->name,
-                t->schedule, when, t->active, t->max_duration, t->command);
+                t->schedule, when, t->active, t->max_duration, t->agent, t->command);
     }
 }
 
@@ -223,16 +267,16 @@ static void cmd_history(int fd, const char *line)
 
 static void cmd_help(int fd)
 {
-    dprintf(fd, "OK 7\n");
+    dprintf(fd, "OK 8\n");
     dprintf(fd, "ADD <ONCE|REPEAT> <nume> <durata_max_sec> \"<programare>\" <comanda>\n");
     dprintf(fd, "EDIT <id> <durata_max_sec> \"<programare>\" <comanda>\n");
+    dprintf(fd, "AGENT <id> <local|adresa[:port]>\n");
     dprintf(fd, "DEL <id>\n");
     dprintf(fd, "LIST\n");
     dprintf(fd, "HISTORY <id>\n");
     dprintf(fd, "PING\n");
     dprintf(fd, "HELP\n");
 }
-
 
 static void handle_command(int fd, char *line)
 {
@@ -241,19 +285,17 @@ static void handle_command(int fd, char *line)
 
     if      (strcmp(cmd, "ADD") == 0)     cmd_add(fd, line);
     else if (strcmp(cmd, "EDIT") == 0)    cmd_edit(fd, line);
+    else if (strcmp(cmd, "AGENT") == 0)   cmd_agent(fd, line);
     else if (strcmp(cmd, "DEL") == 0)     cmd_del(fd, line);
     else if (strcmp(cmd, "LIST") == 0)    cmd_list(fd);
     else if (strcmp(cmd, "HISTORY") == 0) cmd_history(fd, line);
     else if (strcmp(cmd, "HELP") == 0)    cmd_help(fd);
     else if (strcmp(cmd, "PING") == 0)    dprintf(fd, "OK PONG\n");
     else {
-        /* Mesaj nedefinit: raspundem cu eroare si mergem mai departe */
         log_msg(LOG_WARN, "Mesaj necunoscut: \"%s\"", line);
         send_error(fd, ERR_UNKNOWN_COMMAND);
     }
 }
-
-/* ---------- Un client ---------- */
 
 void server_handle_client(int listen_fd)
 {
@@ -266,7 +308,6 @@ void server_handle_client(int listen_fd)
         return;
     }
 
-   
     struct timeval timeout = { 3, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
@@ -282,7 +323,7 @@ void server_handle_client(int listen_fd)
         log_msg(LOG_WARN, "Client %s s-a deconectat fara mesaj", inet_ntoa(client.sin_addr));
     } else {
         line[n] = '\0';
-        line[strcspn(line, "\r\n")] = '\0';          /* taiem Enter-ul de la final */
+        line[strcspn(line, "\r\n")] = '\0';
 
         log_msg(LOG_INFO, "Client %s: %s", inet_ntoa(client.sin_addr), line);
         handle_command(fd, line);

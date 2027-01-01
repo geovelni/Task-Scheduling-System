@@ -15,10 +15,9 @@
 
 static volatile int keep_running = 1;
 
-
 static void stop_server(int sig)
 {
-    (void)sig;                  
+    (void)sig;
     keep_running = 0;
 }
 
@@ -30,10 +29,10 @@ int main(int argc, char *argv[])
 
     signal(SIGINT, stop_server);
     signal(SIGTERM, stop_server);
-    signal(SIGPIPE, SIG_IGN);   
+    signal(SIGPIPE, SIG_IGN);
 
     log_open("server.log");
-    mkdir("output", 0755);      
+    mkdir("output", 0755);
 
     if (db_open("scheduler.db") != 0) {
         log_msg(LOG_ERROR, "Nu pot deschide baza de date, opresc serverul");
@@ -50,7 +49,6 @@ int main(int argc, char *argv[])
     log_msg(LOG_INFO, "Astept clienti si verific task-urile in fiecare secunda");
 
     while (keep_running) {
-    
         fd_set set;
         FD_ZERO(&set);
         FD_SET(listen_fd, &set);
@@ -59,17 +57,17 @@ int main(int argc, char *argv[])
         int ready = select(listen_fd + 1, &set, NULL, NULL, &timeout);
 
         if (ready < 0) {
-            if (errno == EINTR)         
+            if (errno == EINTR)
                 continue;
             log_msg(LOG_ERROR, "select: %s", strerror(errno));
             break;
         }
 
         if (ready > 0)
-            server_handle_client(listen_fd);  
+            server_handle_client(listen_fd);
 
-        scheduler_tick();    
-        executor_check();     
+        scheduler_tick();
+        executor_check();
     }
 
     log_msg(LOG_INFO, "Server oprit");
